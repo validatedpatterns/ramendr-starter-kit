@@ -3,7 +3,6 @@ clusterGroup:
   # Must satisfy (2 * len(name) + len(global.pattern)) < 47 for Argo DNS
   # (pattern=ramendr-starter-kit). Folder/variant name is minimal.
   name: minimal
-  isHubCluster: true
   namespaces:
     cluster-ca-mgt: {}
     open-cluster-management: {}
@@ -318,9 +317,6 @@ clusterGroup:
   managedClusterGroups:
     resilient:
       name: resilient
-      helmOverrides:
-        - name: clusterGroup.isHubCluster
-          value: "false"
       acmlabels:
         - name: clusterGroup
           value: resilient

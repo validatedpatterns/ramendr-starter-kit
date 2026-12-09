@@ -1,7 +1,6 @@
 ---
 clusterGroup:
   name: resilient
-  isHubCluster: false
 
   argoCD:
     resourceTrackingMethod: annotation

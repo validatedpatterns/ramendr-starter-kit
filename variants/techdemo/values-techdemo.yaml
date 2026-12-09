@@ -5,7 +5,6 @@
 # No ACM Observability (dropped vs odf variant for simplified demo install).
 clusterGroup:
   name: techdemo
-  isHubCluster: true
   namespaces:
     cluster-ca-mgt: {}
     open-cluster-management: {}
@@ -266,9 +265,6 @@ clusterGroup:
   managedClusterGroups:
     resilient:
       name: resilient
-      helmOverrides:
-        - name: clusterGroup.isHubCluster
-          value: "false"
       acmlabels:
         - name: clusterGroup
           value: resilient

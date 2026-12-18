@@ -53,6 +53,13 @@ variants:
   - name: odf
     default: true
     description: Baseline full ODF Regional DR with Virtualization
+  - name: parasol
+    description: >-
+      Full ODF Regional DR with Virtualization, AAP config-as-code, and the
+      Parasol Insurance demo (SQL Server 2022 on a Windows Server VM, Quarkus
+      app on a RHEL VM) protected by a ramen Recipe: the SQL VM group is
+      restored and health-checked before the application VM group. Includes
+      ACM Observability with the per-DRPC RPO-compliance metrics bundle.
   - name: drpartner-s4
     description: >-
       Partner CSI foundation with hub S4 object storage — OADP, OCP-V,

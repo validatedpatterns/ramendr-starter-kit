@@ -29,6 +29,7 @@ Spoke BOMs nest under the install variant as
 | Variant | Select | Purpose |
 |---------|--------|---------|
 | `odf` (default) | `main.variant: odf` | Baseline: full ODF Regional DR + Virtualization; `byoc: true` |
+| `parasol` | `main.variant: parasol` | Full ODF Regional DR + Virtualization + AAP config-as-code protecting the Parasol Insurance demo (SQL Server 2022 on a Windows Server VM, Quarkus app on a RHEL VM). Ordered DR via a ramen Recipe (SQL VM restored and health-checked before the app VMs), ACM Observability with the per-DRPC RPO-compliance metrics bundle; `byoc: true` |
 | `drpartner-s4` | `main.variant: drpartner-s4` | Partner CSI + hub S4: OADP, OCP-V, preview RHDR; infrastructure DRClusters + `2m-novm` DRPolicy (no `2m-vm`/DRPC/VMs); Submariner disabled; `byoc: true` |
 | `drpartner-minimal` | `main.variant: drpartner-minimal` | Partner CSI without S4, Submariner, or DRCluster sync/validation: OADP, OCP-V, preview RHDR; Hive/BYOC only (`byoc: true`) |
 
@@ -40,6 +41,14 @@ variants/
   odf/
     values-odf.yaml
     values-resilient.yaml              # full ODF spoke BOM
+  parasol/
+    values-parasol.yaml                # hub BOM: AAP + aap-config + observability (RPO bundle)
+    values-resilient.yaml              # full ODF spoke BOM + recipe operator (no boutique)
+    values-egv-dr.yaml                 # parasol VMs (Windows SQL + RHEL app) with parasol.io/dr-group labels
+    values-drpc-recipe.yaml            # parasol-recipe + DRPC kubeObjectProtection.recipeRef
+    values-aap-config-rdr.yaml         # AGOF -> ramendr-parasol-config-as-code
+    values-rdr-o11y.yaml               # Regional-DR observability base values
+    values-console-plugins-*.yaml
   drpartner-s4/
     values-drpartner-s4.yaml           # preview RHDR catalog/IDMS + vp-s4-storage
     values-resilient.yaml              # partner spoke BOM (no ODF; preview RHDR catalog/IDMS)

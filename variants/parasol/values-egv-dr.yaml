@@ -1,0 +1,135 @@
+---
+# Parasol edge-gitops-vms / DR overrides (aligned with the
+# rhvp.parasol_mssql_demo example values). Produces two DR-protected VMs in
+# gitops-vms, deployed on the primary spoke by the regionaldr-with-virt
+# edge-gitops-vms-deploy PostSync job:
+#   windows2k22-mssql-001  SQL Server 2022 (Windows Server, WinRM :5985, SQL :1433)
+#   rhel9-parasol-001      Parasol Quarkus app (podman quadlet, HTTP :8080)
+# The parasol.io/dr-group labels feed parasol-recipe resource groups
+# (variants/parasol/values-drpc-recipe.yaml); AAP discovers the published
+# LoadBalancer Services for WinRM/SSH against the rhvp.parasol_mssql_demo
+# playbooks.
+disableExternalSecrets: false
+waitForMetalNode: false
+
+vmNamespace: gitops-vms
+
+vmDefaults:
+  accessMode: "ReadWriteMany"
+  storageClassName: "ocs-storagecluster-ceph-rbd-virtualization"
+  volumeMode: "Block"
+  count: 1
+  flavor: medium
+  workload: server
+  os: rhel9
+  storage: 30Gi
+  memory: 4Gi
+  cores: 1
+  sockets: 1
+  threads: 1
+  template: rhel9-server-medium
+  sshsecret: secret/data/global/vm-ssh
+  cloudinitsecret: secret/data/global/cloud-init
+  sshpubkeyfield: publickey
+  publishService: true
+  serviceType: LoadBalancer
+  # VirtIO is correct for golden images that already include VirtIO drivers
+  # (quay.io/martjack/windows-server-2022-standard; RHEL defaults to virtio).
+  mainDiskStorageBus: virtio
+  extraLabels:
+    drprotection: true
+  ports:
+    - name: ssh
+      port: 22
+      protocol: TCP
+      targetPort: 22
+
+# Optional: only needed when the Windows containerdisk lives in a private
+# registry. Fields must satisfy the CDI registry secret (username/password).
+registryCredentialExternalSecrets:
+  windows:
+    vaultKey: secret/data/global/privatevm-credentials
+
+externalDataSources:
+  windows2k22:
+    name: windows2k22
+    type: registry
+    # Golden image with VirtIO, OpenSSH, and WinRM baked in (Administrator
+    # password set at image build time — the chart does not cloud-init
+    # Windows guests).
+    url: 'docker://quay.io/martjack/windows-server-2022-standard:latest'
+    registryCredentialsSecret: windows
+    size: 40G
+
+vms:
+  # SQL Server guest for rhvp.parasol_mssql_demo.mssql_win.
+  # Chart object name: {os}-{role}-{index} -> windows2k22-mssql-001
+  mssql:
+    count: 1
+    role: mssql
+    # OS string MUST contain "windows" (case-insensitive) so the chart skips
+    # cloud-init / SSH accessCredentials and enables TPM.
+    os: windows2k22
+    # Must match an externalDataSources entry (or rely on os == name).
+    dataVolume: windows2k22
+    efi: true
+    flavor: medium
+    workload: server
+    template: windows2k22-server-medium
+    # SQL Setup is memory-hungry; 4Gi is the chart Windows minimum, 8Gi is safer.
+    memory: 8Gi
+    cores: 4
+    sockets: 1
+    threads: 1
+    # OS + SQL binaries on the boot disk; database files go on additionalDisks
+    # (mssql_win_data_drive_letter: D picks the disk up inside the guest).
+    storage: 60Gi
+    extraLabels:
+      drprotection: true
+      parasol.io/dr-group: mssql
+    additionalDisks:
+      - name: sqldata
+        storage: 100Gi
+        bus: virtio
+    ports:
+      - name: ssh
+        port: 22
+        protocol: TCP
+        targetPort: 22
+      - name: winrm-http
+        port: 5985
+        protocol: TCP
+        targetPort: 5985
+      - name: mssql
+        port: 1433
+        protocol: TCP
+        targetPort: 1433
+
+  # Quarkus / podman-quadlet guest for rhvp.parasol_mssql_demo.quadlet_app.
+  # Chart object name: {os}-{role}-{index} -> rhel9-parasol-001
+  parasol:
+    count: 1
+    role: parasol
+    os: rhel9
+    # Uses the cluster DataSource named "rhel9" in
+    # openshift-virtualization-os-images (chart default namespace).
+    flavor: medium
+    workload: server
+    template: rhel9-server-medium
+    memory: 4Gi
+    cores: 2
+    sockets: 1
+    threads: 1
+    storage: 40Gi
+    extraLabels:
+      drprotection: true
+      parasol.io/dr-group: app
+    ports:
+      - name: ssh
+        port: 22
+        protocol: TCP
+        targetPort: 22
+      - name: http
+        port: 8080
+        protocol: TCP
+        targetPort: 8080

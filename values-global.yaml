@@ -20,8 +20,13 @@ main:
   # techdemo = full ODF Regional DR with Virtualization and Ansible Automation Platform (AAP) config-as-code. 
   #   Adds AAP instance and aap-config application driven by the ramendr-techdemo-config-as-code repo. 
   #   Deploys the Boutique workload on spoke clusters for end-to-end demo scenarios.
+  # parasol = techdemo shape with the Parasol Insurance demo (SQL Server 2022 on a
+  #   Windows Server VM + Quarkus app on a RHEL VM via rhvp.parasol_mssql_demo and
+  #   the ramendr-parasol-config-as-code repo) instead of Boutique, protected by a
+  #   ramen Recipe that restores and health-checks the SQL VM before the app VMs,
+  #   plus ACM Observability with the per-DRPC RPO-compliance metrics bundle.
   #   odf remains the documented default in pattern-metadata.yaml.
-  variant: odf
+  variant: parasol
   multiSourceConfig:
     enabled: true
     # Need >= 0.9.57 for variants/ folder path helpers (vpNewFolderDir).

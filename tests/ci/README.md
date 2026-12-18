@@ -30,3 +30,9 @@ TARGET_CLUSTERGROUP=odf \
 ## Test coverage
 
 - `test_odf.py` — hub-side operator subscriptions, pod health, ACM ManagedCluster status, ArgoCD reachability and application health for all three clusters
+- `test_parasol.py` — the same baseline as `test_odf.py` plus the AAP operator,
+  the recipe controller on spokes, the `parasol-recipe` ordered-restore wiring
+  (SQL VM group, health-check hook, app VM group), VM `parasol.io/dr-group`
+  labels, and the RPO-compliance observability bundle (ramen DRPC metrics
+  allowlist, per-DRPC Grafana dashboard, console launcher link). Run with
+  `TARGET_CLUSTERGROUP=parasol` against a `main.variant: parasol` install.

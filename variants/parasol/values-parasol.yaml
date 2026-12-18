@@ -1,0 +1,298 @@
+---
+# Parasol variant: full ODF Regional DR with Virtualization + AAP config-as-code,
+# protecting the Parasol Insurance demo (SQL Server 2022 on a Windows Server VM,
+# Quarkus app on a RHEL VM via podman quadlet) instead of the Boutique workload.
+# The two VM tiers are protected by a ramen Recipe (parasol-recipe): the SQL VM
+# group is restored and health-checked (VirtualMachineInstance Running) before
+# the application VM group is restored on failover/relocate.
+# Hub also runs ACM Observability with the Regional-DR RPO-compliance bundle
+# (ramen DRPC metrics + per-DRPC Grafana dashboard) from
+# overrides/values-rdr-rpo.yaml (cherry-picked from drpc_metrics_feature).
+clusterGroup:
+  name: parasol
+
+  namespaces:
+    cluster-ca-mgt: {}
+    open-cluster-management: {}
+    open-cluster-management-observability: {}
+    vault: {}
+    external-secrets-operator:
+      operatorGroup: true
+      targetNamespaces: []
+    regional-dr: {}
+    openshift-dr-system: {}
+    openshift-dr-ops: {}
+    openshift-storage: {}
+    policies: {}
+    aap-config: {}
+    ansible-automation-platform: {}
+    cert-manager-operator: {}
+    cert-manager: {}
+    vp-manage-proxy-cluster-ca: {}
+
+  subscriptions:
+    aap-operator:
+      name: ansible-automation-platform-operator
+      namespace: ansible-automation-platform
+      channel: stable-2.7
+
+    acm:
+      name: advanced-cluster-management
+      namespace: open-cluster-management
+      channel: release-2.17
+
+    eso:
+      name: openshift-external-secrets-operator
+      namespace: external-secrets-operator
+      channel: stable-v1
+
+    odf-multicluster-orchestrator:
+      name: odf-multicluster-orchestrator
+      namespace: openshift-operators
+
+    openshift-data-foundation:
+      name: odf-operator
+      namespace: openshift-storage
+
+    cert-manager:
+      name: openshift-cert-manager-operator
+      namespace: cert-manager-operator
+      channel: stable-v1
+      config:
+        env:
+          - name: UNSUPPORTED_ADDON_FEATURES
+            value: "TrustManager=true"
+
+  argoCD:
+    resourceTrackingMethod: annotation
+
+  argoProjects:
+    - hub
+    - opp
+
+  sharedValueFiles:
+    - '/overrides/values-{{ $.Values.global.clusterPlatform }}.yaml'
+
+  applications:
+    aap:
+      name: ansible-automation-platform
+      namespace: ansible-automation-platform
+      argoProject: hub
+      chart: ansible-automation-platform-instance
+      chartVersion: 0.1.*
+
+    aap-config:
+      name: aap-config
+      namespace: aap-config
+      argoProject: hub
+      chart: aap-config
+      chartVersion: 0.2.*
+      extraValueFiles:
+        - '$patternref/variants/parasol/values-aap-config-rdr.yaml'
+
+    acm:
+      name: acm
+      namespace: open-cluster-management
+      argoProject: hub
+      chart: acm
+      chartVersion: 0.2.*
+      ignoreDifferences:
+        - group: internal.open-cluster-management.io
+          kind: ManagedClusterInfo
+
+    ensure-openshift-console-plugins:
+      name: ensure-openshift-console-plugins
+      namespace: openshift-console
+      argoProject: opp
+      chart: ensure-openshift-console-plugins
+      chartVersion: 0.1.*
+      extraValueFiles:
+        - '$patternref/variants/parasol/values-console-plugins-hub.yaml'
+
+    observability:
+      name: observability
+      namespace: open-cluster-management-observability
+      argoProject: hub
+      # Build the chart from the console-links branch of the chart fork until
+      # chart 0.2.0 is published to the validated patterns index
+      # (validatedpatterns/openshift-observability-chart#7). Revert to
+      # chart: openshift-observability / chartVersion: 0.2.* afterwards.
+      # The second extraValueFiles entry (values-rdr-rpo.yaml) layers the
+      # ramen DRPC metrics, RPO recording rules, per-DRPC Grafana dashboard,
+      # and its console launcher link on top of the base Regional-DR values.
+      repoURL: https://github.com/mhjacks/openshift-observability-chart
+      path: .
+      chartVersion: console-links
+      extraValueFiles:
+        - '$patternref/variants/parasol/values-rdr-o11y.yaml'
+        - '$patternref/overrides/values-rdr-rpo.yaml'
+
+    opp-policy:
+      name: opp-policy
+      namespace: openshift
+      argoProject: opp
+      chart: opp-policy-chart
+      chartVersion: 0.1.*
+      annotations:
+        argocd.argoproj.io/sync-wave: "5"
+      syncPolicy:
+        automated: {}
+        retry:
+          limit: 20
+          backoff:
+            duration: 5s
+            factor: 2
+            maxDuration: 3m
+        syncOptions:
+          - syncTimeout=3600s
+          - CreateNamespace=true
+          - PrunePropagationPolicy=foreground
+          - RespectIgnoreDifferences=true
+          - ServerSideApply=true
+      extraValueFiles:
+        - '/overrides/values-cluster-names.yaml'
+      ignoreDifferences:
+      - group: operators.openshift.io
+        kind: Console
+        jsonPointers:
+          - /spec/plugins
+
+    vp-manage-proxy-cluster-ca:
+      name: vp-manage-proxy-cluster-ca
+      namespace: vp-manage-proxy-cluster-ca
+      argoProject: hub
+      chart: vp-manage-proxy-cluster-ca
+      chartVersion: 0.2.*
+      extraValueFiles:
+        - '$patternref/overrides/values-vp-manage-proxy-cluster-ca-hub.yaml'
+      annotations:
+        argocd.argoproj.io/sync-wave: "3"
+      syncPolicy:
+        automated: {}
+        retry:
+          limit: 20
+          backoff:
+            duration: 5s
+            factor: 2
+            maxDuration: 3m
+        syncOptions:
+          - RespectIgnoreDifferences=true
+          - ServerSideApply=true
+          - CreateNamespace=true
+      ignoreDifferences:
+        - group: external-secrets.io
+          kind: ExternalSecret
+          jqPathExpressions:
+            - .spec.dataFrom[].extract.nullBytePolicy
+        - group: trust.cert-manager.io
+          kind: Bundle
+          jqPathExpressions:
+            - .status
+        - group: ""
+          kind: ConfigMap
+          name: vp-pattern-proxy-ca-bundle
+          namespace: openshift-config
+          jqPathExpressions:
+            - .data["ca-bundle.crt"]
+        - group: config.openshift.io
+          kind: Proxy
+          name: cluster
+          jqPathExpressions:
+            - .status
+        - group: external-secrets.io
+          kind: ExternalSecret
+          name: cluster-ca-pushsecrets-import
+          jqPathExpressions:
+            - .spec.target.deletionPolicy
+            - .spec.target.template.engineVersion
+            - .spec.target.template.mergePolicy
+
+    odf-dr:
+      name: odf-dr
+      namespace: regional-dr
+      argoProject: opp
+      chart: odf-dr-chart
+      chartVersion: 0.1.*
+      annotations:
+        argocd.argoproj.io/sync-wave: "8"
+      syncPolicy:
+        automated: {}
+        retry:
+          limit: 60
+          backoff:
+            duration: 5s
+            factor: 2
+            maxDuration: 3m
+        syncOptions:
+          - RespectIgnoreDifferences=true
+      extraValueFiles:
+        - '/overrides/values-cluster-names.yaml'
+      ignoreDifferences:
+        - group: internal.open-cluster-management.io
+          kind: ManagedClusterInfo
+
+    rdr:
+      name: regional-dr
+      namespace: regional-dr
+      argoProject: opp
+      # regionaldr-with-virt 0.1.6+ renders drpc.recipes entries as Recipe
+      # CRs (sync-wave 9) and wires kubeObjectProtection.recipeRef /
+      # recipeParameters into the DRPC; 0.1.5 and older silently drop them.
+      chart: regionaldr-with-virt
+      chartVersion: 0.1.*
+      annotations:
+        argocd.argoproj.io/sync-wave: "10"
+      # automated starts on so install can settle; PostSync argocd-sync-disable
+      # (regionaldr-with-virt >= 0.1.1) removes it and adds hub ignoreDifferences
+      # so this desired automated: {} is not re-applied by parent selfHeal.
+      syncPolicy:
+        automated: {}
+        retry:
+          limit: 60
+          backoff:
+            duration: 5s
+            factor: 2
+            maxDuration: 3m
+        syncOptions:
+          - RespectIgnoreDifferences=true
+      extraValueFiles:
+        - '/overrides/values-cluster-names.yaml'
+        - '$patternref/variants/parasol/values-egv-dr.yaml'
+        - '$patternref/variants/parasol/values-drpc-recipe.yaml'
+      ignoreDifferences:
+        - group: internal.open-cluster-management.io
+          kind: ManagedClusterInfo
+
+    vault:
+      name: vault
+      namespace: vault
+      argoProject: hub
+      chart: hashicorp-vault
+      chartVersion: 0.1.*
+
+    openshift-external-secrets:
+      name: openshift-external-secrets
+      namespace: external-secrets
+      argoProject: opp
+      chart: openshift-external-secrets
+      chartVersion: 0.0.*
+
+    odf:
+      name: odf
+      namespace: openshift-storage
+      argoProject: opp
+      chart: openshift-data-foundations
+      chartVersion: 0.3.*
+      extraValueFiles:
+        - '$patternref/overrides/values-odf-chart.yaml'
+
+  imperative:
+    verbosity: "-vvv"
+    jobs: []
+
+  managedClusterGroups:
+    resilient:
+      name: resilient
+      acmlabels:
+        - name: clusterGroup
+          value: resilient

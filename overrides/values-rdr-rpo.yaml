@@ -1,0 +1,1033 @@
+---
+# Regional-DR RPO-compliance observability bundle (ramen DRPC metrics).
+#
+# Any variant that runs the openshift-observability application can include
+# this file in that application's extraValueFiles AFTER the base Regional-DR
+# observability values; variants/odf/values-odf.yaml and
+# variants/parasol/values-parasol.yaml show the wiring (each with its own
+# values-rdr-o11y.yaml). The bundle is self-contained, so
+# including it is one line:
+#
+#   observability:
+#     extraValueFiles:
+#       - '$patternref/variants/<variant>/values-rdr-o11y.yaml'
+#       - '$patternref/overrides/values-rdr-rpo.yaml'
+#
+# Helm replaces lists instead of merging them, so this file redefines
+# acmObservability.names with the full Regional-DR set (ODF mirroring plus
+# the ramen DRPC gauges) rather than appending; the base file keeps the
+# ODF-only list for variants that do not include this file.
+#
+# The ramen hub operator (odr-hub-operator) publishes per-application DR
+# gauges on Service ramen-hub-operator-metrics-service (service port https
+# -> pod 9289, bearer-token auth):
+#
+#   ramen_last_sync_timestamp_seconds     DRPC status.lastGroupSyncTime; labels
+#                                         obj_type, obj_name, obj_namespace,
+#                                         policyname, scheduling_interval
+#   ramen_policy_schedule_interval_seconds  DRPolicy scheduling interval, the
+#                                         coarse-grained RPO; label policyname
+#   ramen_last_sync_duration_seconds      DRPC status.lastGroupSyncDuration
+#   ramen_last_sync_data_bytes            DRPC status.lastGroupSyncBytes
+#   ramen_workload_protection_status      1 = workload protected, 0 = degraded
+#
+# https://github.com/RamenDR/ramen/blob/main/internal/controller/metrics.go
+# DR monitoring and alert recording rules are documented in "Monitoring
+# disaster recovery health" (Disaster recovery metrics / alerts) for ODF.
+#
+# Pipeline:
+#   1. The odr-hub-operator (ramen hub operator) is deployed by the Data
+#      Foundation Multicluster Orchestrator into openshift-operators. The
+#      operator bundle ships a ServiceMonitor for Service
+#      ramen-hub-operator-metrics-service and a PrometheusRule
+#      (ramen-hub-alerting-rules) that records ramen_sync_duration_seconds
+#      and ramen_rpo_difference and fires VolumeSynchronizationDelay and
+#      WorkloadUnprotected alerts on the hub. The observability chart's
+#      clusterMonitoringLabel job keeps openshift.io/cluster-monitoring=true
+#      on openshift-operators, so hub platform Prometheus scrapes the monitor
+#      and adopts the rule.
+#   2. names below get the raw metrics scraped from the hub (local-cluster)
+#      platform Prometheus collected into ACM Observability Thanos.
+#   3. recordingRules below are evaluated by the endpoint metrics-collector
+#      (records land in Thanos, tagged cluster=local-cluster): sync age per
+#      DRPC and the new ramen_rpo_compliant (1 = last group sync within the
+#      DRPolicy scheduling interval, 0 = RPO breached).
+#   4. dashboards below publishes the "Regional DR - RPO Compliance (per
+#      DRPC)" custom Grafana dashboard under ACM Observe -> Dashboards ->
+#      General, and consoleLinks puts it in the console application launcher
+#      (the 3x3 grid) under the Disaster Recovery section. consoleLinks
+#      needs openshift-observability chart 0.2.0 or newer; older charts
+#      ignore the key and everything else keeps working.
+#
+# Perses: RHACM 2.17 renders hub and managed cluster dashboards in Perses as
+# a Technology Preview (MultiClusterObservability
+# spec.capabilities.platform.metrics.ui, which the chart passes through),
+# and Perses is the GA default multicluster view in RHACM 5. Grafana
+# dashboards and this allowlist pipeline stay supported in both; the Cluster
+# Observability Operator's Grafana import tool converts the dashboard JSON
+# below to a PersesDashboard when that migration is due.
+
+acmObservability:
+  names:
+    - ceph_rbd_mirror_snapshot_sync_bytes
+    - ceph_rbd_mirror_snapshot_snapshots
+    # Ramen hub-operator DR (DRPC) metrics, hub local-cluster
+    - ramen_last_sync_timestamp_seconds
+    - ramen_last_sync_duration_seconds
+    - ramen_last_sync_data_bytes
+    - ramen_policy_schedule_interval_seconds
+    - ramen_workload_protection_status
+  # Sync age per DRPC. The > 0 guard keeps clock skew from producing negative
+  # ages. max by (...) drops scrape-time labels (instance, job) so Thanos
+  # records one series per DRPC. Label matchers use single quotes: the
+  # endpoint metrics-collector feeds each record's expr through a JSON
+  # rules file and double quotes break its parser.
+  recordingRules:
+    - record: ramen_sync_duration_seconds
+      expr: max by (obj_type, obj_name, obj_namespace, policyname, scheduling_interval, cluster) (time() - (ramen_last_sync_timestamp_seconds{obj_type='DRPlacementControl'} > 0))
+    # Sync age as a fraction of the DRPolicy scheduling interval (the RPO
+    # target). Above 1 the RPO is exceeded; matching ODF, 2 is warning and 3
+    # is critical (VolumeSynchronizationDelay).
+    - record: ramen_rpo_difference
+      expr: ramen_sync_duration_seconds / on (policyname) group_left() max by (policyname) (ramen_policy_schedule_interval_seconds)
+    # RPO compliance per DRPC: 1 = last group sync within the scheduling
+    # interval, 0 = breached. This is the series the dashboard tiles read.
+    - record: ramen_rpo_compliant
+      expr: ramen_rpo_difference <= bool 1
+
+# Launcher link for the RPO dashboard: console header -> application launcher
+# (3x3 grid) -> Disaster Recovery -> Regional DR - RPO Compliance. The chart
+# builds the href from the observability Grafana route and the hub domain.
+consoleLinks:
+  rdr-rpo-compliance:
+    enabled: true
+    text: Regional DR - RPO Compliance
+    grafanaDashboard:
+      uid: rdr-rpo-compliance
+      slug: regional-dr-rpo-compliance-per-drpc
+    applicationMenu:
+      section: Disaster Recovery
+      imageURL: data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20width='32'%20height='32'%20rx='6'%20fill='%23151515'/%3E%3Cpath%20d='M6%2022a10%2010%200%201%201%2020%200'%20fill='none'%20stroke='%23ee0000'%20stroke-width='3'/%3E%3Cpath%20d='M16%2022l6-5'%20stroke='%23fff'%20stroke-width='2'%20stroke-linecap='round'/%3E%3Ccircle%20cx='16'%20cy='22'%20r='2.5'%20fill='%23fff'/%3E%3C/svg%3E
+
+dashboards:
+  rdr-rpo-compliance:
+    enabled: true
+    namespace: open-cluster-management-observability
+    # admin=false keeps this ConfigMap out of the OpenShift console dashboards;
+    # grafana-custom-dashboard makes the multicluster-observability
+    # grafana-dashboard-loader import it, and general-folder shows it under
+    # ACM Observe -> Dashboards -> General.
+    admin: false
+    developer: false
+    labels:
+      grafana-custom-dashboard: "true"
+      general-folder: "true"
+    dataKey: rdr-rpo-compliance.json
+    # NOTE: Grafana legend templates appear as \u007b\u007bobj_name\u007d\u007d
+    # (JSON unicode escapes) instead of {{obj_name}}. Raw double braces would
+    # make helm template fail because the clustergroup chart re-renders the
+    # merged values (tpl) and treats them as an unknown Go template function.
+    # Grafana decodes the escapes back to braces when it imports the JSON.
+    json: |-
+      {
+        "id": null,
+        "uid": "rdr-rpo-compliance",
+        "title": "Regional DR - RPO Compliance (per DRPC)",
+        "description": "Per-DRPC (DRPlacementControl) RPO compliance for OpenShift Data Foundation Regional-DR. Compliance means the time since the last successful volume-group sync stays within the DRPolicy scheduling interval (the coarse-grained RPO): ramen_rpo_difference <= 1 / ramen_rpo_compliant == 1. Ramen hub-operator metrics from openshift-dr-system are collected through ACM Observability; compliance series are recorded by observability-metrics-custom-allowlist. Recorded in variants/odf/values-rdr-o11y.yaml.",
+        "tags": [
+          "ramendr",
+          "regional-dr",
+          "rpo",
+          "drpc",
+          "disaster-recovery"
+        ],
+        "editable": true,
+        "fiscalYearStartMonth": 0,
+        "graphTooltip": 1,
+        "links": [],
+        "liveNow": false,
+        "panels": [
+          {
+            "type": "stat",
+            "title": "DR-protected applications",
+            "description": "Number of DRPlacementControls reporting to the ramen hub operator and collected by ACM Observability.",
+            "datasource": {
+              "type": "prometheus",
+              "uid": "${datasource}"
+            },
+            "gridPos": {
+              "h": 4,
+              "w": 6,
+              "x": 0,
+              "y": 0
+            },
+            "id": 1,
+            "targets": [
+              {
+                "datasource": {
+                  "type": "prometheus",
+                  "uid": "${datasource}"
+                },
+                "editorMode": "code",
+                "expr": "count(ramen_rpo_compliant{obj_name=~\"$drpc\"})",
+                "refId": "A",
+                "instant": true,
+                "range": false,
+                "legendFormat": "__auto"
+              }
+            ],
+            "options": {
+              "colorMode": "value",
+              "graphMode": "none",
+              "justify": "auto",
+              "orientation": "auto",
+              "percentChangeColorMode": "standard",
+              "reduceOptions": {
+                "calcs": [
+                  "lastNotNull"
+                ],
+                "fields": "",
+                "values": false
+              },
+              "showPercentChange": false,
+              "textMode": "auto",
+              "wideLayout": true
+            },
+            "fieldConfig": {
+              "defaults": {
+                "color": {
+                  "mode": "thresholds"
+                },
+                "thresholds": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "blue",
+                      "value": null
+                    }
+                  ]
+                }
+              },
+              "overrides": []
+            }
+          },
+          {
+            "type": "stat",
+            "title": "RPO compliant",
+            "description": "DRPCs whose last successful group sync is within the DRPolicy scheduling interval.",
+            "datasource": {
+              "type": "prometheus",
+              "uid": "${datasource}"
+            },
+            "gridPos": {
+              "h": 4,
+              "w": 6,
+              "x": 6,
+              "y": 0
+            },
+            "id": 2,
+            "targets": [
+              {
+                "datasource": {
+                  "type": "prometheus",
+                  "uid": "${datasource}"
+                },
+                "editorMode": "code",
+                "expr": "sum(ramen_rpo_compliant{obj_name=~\"$drpc\"})",
+                "refId": "A",
+                "instant": true,
+                "range": false,
+                "legendFormat": "__auto"
+              }
+            ],
+            "options": {
+              "colorMode": "value",
+              "graphMode": "none",
+              "justify": "auto",
+              "orientation": "auto",
+              "percentChangeColorMode": "standard",
+              "reduceOptions": {
+                "calcs": [
+                  "lastNotNull"
+                ],
+                "fields": "",
+                "values": false
+              },
+              "showPercentChange": false,
+              "textMode": "auto",
+              "wideLayout": true
+            },
+            "fieldConfig": {
+              "defaults": {
+                "color": {
+                  "mode": "thresholds"
+                },
+                "thresholds": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    }
+                  ]
+                }
+              },
+              "overrides": []
+            }
+          },
+          {
+            "type": "stat",
+            "title": "Breaching RPO",
+            "description": "DRPCs whose last successful group sync is older than the DRPolicy scheduling interval.",
+            "datasource": {
+              "type": "prometheus",
+              "uid": "${datasource}"
+            },
+            "gridPos": {
+              "h": 4,
+              "w": 6,
+              "x": 12,
+              "y": 0
+            },
+            "id": 3,
+            "targets": [
+              {
+                "datasource": {
+                  "type": "prometheus",
+                  "uid": "${datasource}"
+                },
+                "editorMode": "code",
+                "expr": "count(ramen_rpo_compliant{obj_name=~\"$drpc\"} == 0)",
+                "refId": "A",
+                "instant": true,
+                "range": false,
+                "legendFormat": "__auto"
+              }
+            ],
+            "options": {
+              "colorMode": "value",
+              "graphMode": "none",
+              "justify": "auto",
+              "orientation": "auto",
+              "percentChangeColorMode": "standard",
+              "reduceOptions": {
+                "calcs": [
+                  "lastNotNull"
+                ],
+                "fields": "",
+                "values": false
+              },
+              "showPercentChange": false,
+              "textMode": "auto",
+              "wideLayout": true
+            },
+            "fieldConfig": {
+              "defaults": {
+                "color": {
+                  "mode": "thresholds"
+                },
+                "thresholds": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "red",
+                      "value": 1
+                    }
+                  ]
+                }
+              },
+              "overrides": []
+            }
+          },
+          {
+            "type": "stat",
+            "title": "Unprotected workloads",
+            "description": "DRPCs with ramen_workload_protection_status == 0: workload protection is degraded or unprotected.",
+            "datasource": {
+              "type": "prometheus",
+              "uid": "${datasource}"
+            },
+            "gridPos": {
+              "h": 4,
+              "w": 6,
+              "x": 18,
+              "y": 0
+            },
+            "id": 4,
+            "targets": [
+              {
+                "datasource": {
+                  "type": "prometheus",
+                  "uid": "${datasource}"
+                },
+                "editorMode": "code",
+                "expr": "count(ramen_workload_protection_status{obj_name=~\"$drpc\"} == 0)",
+                "refId": "A",
+                "instant": true,
+                "range": false,
+                "legendFormat": "__auto"
+              }
+            ],
+            "options": {
+              "colorMode": "value",
+              "graphMode": "none",
+              "justify": "auto",
+              "orientation": "auto",
+              "percentChangeColorMode": "standard",
+              "reduceOptions": {
+                "calcs": [
+                  "lastNotNull"
+                ],
+                "fields": "",
+                "values": false
+              },
+              "showPercentChange": false,
+              "textMode": "auto",
+              "wideLayout": true
+            },
+            "fieldConfig": {
+              "defaults": {
+                "color": {
+                  "mode": "thresholds"
+                },
+                "thresholds": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "red",
+                      "value": 1
+                    }
+                  ]
+                }
+              },
+              "overrides": []
+            }
+          },
+          {
+            "type": "timeseries",
+            "title": "Sync age by DRPC",
+            "description": "Seconds since the last successful PVC group sync (ramen_last_sync_timestamp_seconds) per DRPC.",
+            "datasource": {
+              "type": "prometheus",
+              "uid": "${datasource}"
+            },
+            "gridPos": {
+              "h": 8,
+              "w": 12,
+              "x": 0,
+              "y": 4
+            },
+            "id": 5,
+            "targets": [
+              {
+                "datasource": {
+                  "type": "prometheus",
+                  "uid": "${datasource}"
+                },
+                "editorMode": "code",
+                "expr": "ramen_sync_duration_seconds{obj_name=~\"$drpc\"}",
+                "refId": "A",
+                "range": true,
+                "legendFormat": "\u007b\u007bobj_name\u007d\u007d (\u007b\u007bobj_namespace\u007d\u007d)"
+              }
+            ],
+            "options": {
+              "legend": {
+                "calcs": [
+                  "lastNotNull"
+                ],
+                "displayMode": "table",
+                "placement": "bottom",
+                "showLegend": true
+              },
+              "tooltip": {
+                "mode": "multi",
+                "sort": "desc"
+              }
+            },
+            "fieldConfig": {
+              "defaults": {
+                "color": {
+                  "mode": "palette-classic"
+                },
+                "custom": {
+                  "axisPlacement": "auto",
+                  "drawStyle": "line",
+                  "fillOpacity": 0,
+                  "lineInterpolation": "linear",
+                  "lineWidth": 1,
+                  "pointSize": 5,
+                  "showPoints": "never",
+                  "spanNulls": true
+                },
+                "unit": "s",
+                "thresholds": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    }
+                  ]
+                }
+              },
+              "overrides": []
+            }
+          },
+          {
+            "type": "timeseries",
+            "title": "RPO usage by DRPC (sync age / scheduling interval)",
+            "description": "Sync age divided by the DRPolicy scheduling interval (the coarse-grained RPO). Above 1.0 the RPO is exceeded; at or above 3.0 the VolumeSynchronizationDelay critical alert fires on the hub.",
+            "datasource": {
+              "type": "prometheus",
+              "uid": "${datasource}"
+            },
+            "gridPos": {
+              "h": 8,
+              "w": 12,
+              "x": 12,
+              "y": 4
+            },
+            "id": 6,
+            "targets": [
+              {
+                "datasource": {
+                  "type": "prometheus",
+                  "uid": "${datasource}"
+                },
+                "editorMode": "code",
+                "expr": "ramen_rpo_difference{obj_name=~\"$drpc\"}",
+                "refId": "A",
+                "range": true,
+                "legendFormat": "\u007b\u007bobj_name\u007d\u007d (\u007b\u007bobj_namespace\u007d\u007d)"
+              }
+            ],
+            "options": {
+              "legend": {
+                "calcs": [
+                  "lastNotNull"
+                ],
+                "displayMode": "table",
+                "placement": "bottom",
+                "showLegend": true
+              },
+              "tooltip": {
+                "mode": "multi",
+                "sort": "desc"
+              }
+            },
+            "fieldConfig": {
+              "defaults": {
+                "color": {
+                  "mode": "palette-classic"
+                },
+                "custom": {
+                  "axisPlacement": "auto",
+                  "drawStyle": "line",
+                  "fillOpacity": 0,
+                  "lineInterpolation": "linear",
+                  "lineWidth": 1,
+                  "pointSize": 5,
+                  "showPoints": "never",
+                  "spanNulls": true,
+                  "thresholdsStyle": {
+                    "mode": "line"
+                  }
+                },
+                "unit": "percentunit",
+                "thresholds": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "yellow",
+                      "value": 1
+                    },
+                    {
+                      "color": "orange",
+                      "value": 2
+                    },
+                    {
+                      "color": "red",
+                      "value": 3
+                    }
+                  ]
+                }
+              },
+              "overrides": []
+            }
+          },
+          {
+            "type": "stat",
+            "title": "RPO compliance by DRPC",
+            "description": "1 = Compliant: last group sync within the scheduling interval. 0 = Breaching RPO.",
+            "datasource": {
+              "type": "prometheus",
+              "uid": "${datasource}"
+            },
+            "gridPos": {
+              "h": 8,
+              "w": 12,
+              "x": 0,
+              "y": 12
+            },
+            "id": 7,
+            "targets": [
+              {
+                "datasource": {
+                  "type": "prometheus",
+                  "uid": "${datasource}"
+                },
+                "editorMode": "code",
+                "expr": "ramen_rpo_compliant{obj_name=~\"$drpc\"}",
+                "refId": "A",
+                "instant": true,
+                "range": false,
+                "legendFormat": "\u007b\u007bobj_name\u007d\u007d"
+              }
+            ],
+            "options": {
+              "colorMode": "background",
+              "graphMode": "none",
+              "justify": "auto",
+              "orientation": "auto",
+              "percentChangeColorMode": "standard",
+              "reduceOptions": {
+                "calcs": [
+                  "lastNotNull"
+                ],
+                "fields": "",
+                "values": false
+              },
+              "showPercentChange": false,
+              "textMode": "auto",
+              "wideLayout": true
+            },
+            "fieldConfig": {
+              "defaults": {
+                "color": {
+                  "mode": "thresholds"
+                },
+                "mappings": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "1": {
+                        "color": "green",
+                        "index": 0,
+                        "text": "Compliant"
+                      },
+                      "0": {
+                        "color": "red",
+                        "index": 1,
+                        "text": "Breaching RPO"
+                      }
+                    }
+                  }
+                ],
+                "thresholds": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "red",
+                      "value": null
+                    },
+                    {
+                      "color": "green",
+                      "value": 1
+                    }
+                  ]
+                }
+              },
+              "overrides": []
+            }
+          },
+          {
+            "type": "table",
+            "title": "DRPC RPO details",
+            "description": "Current sync age, DRPolicy, and scheduling interval (the RPO target) for every DRPC.",
+            "datasource": {
+              "type": "prometheus",
+              "uid": "${datasource}"
+            },
+            "gridPos": {
+              "h": 8,
+              "w": 12,
+              "x": 12,
+              "y": 12
+            },
+            "id": 8,
+            "targets": [
+              {
+                "datasource": {
+                  "type": "prometheus",
+                  "uid": "${datasource}"
+                },
+                "editorMode": "code",
+                "expr": "ramen_sync_duration_seconds{obj_name=~\"$drpc\"}",
+                "refId": "A",
+                "format": "table",
+                "instant": true,
+                "range": false
+              }
+            ],
+            "transformations": [
+              {
+                "id": "organize",
+                "options": {
+                  "excludeByName": {
+                    "Time": true,
+                    "__name__": true,
+                    "instance": true,
+                    "job": true,
+                    "endpoint": true
+                  },
+                  "indexByName": {
+                    "obj_name": 0,
+                    "obj_namespace": 1,
+                    "policyname": 2,
+                    "scheduling_interval": 3,
+                    "cluster": 4,
+                    "Value": 5
+                  },
+                  "renameByName": {
+                    "obj_name": "DRPC",
+                    "obj_namespace": "Namespace",
+                    "policyname": "DRPolicy",
+                    "scheduling_interval": "Scheduling interval",
+                    "cluster": "Cluster",
+                    "Value": "Sync age (seconds)"
+                  }
+                }
+              }
+            ],
+            "fieldConfig": {
+              "defaults": {
+                "custom": {
+                  "align": "auto",
+                  "cellOptions": {
+                    "type": "auto"
+                  },
+                  "inspect": false
+                },
+                "mappings": [],
+                "thresholds": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    }
+                  ]
+                }
+              },
+              "overrides": [
+                {
+                  "matcher": {
+                    "id": "byName",
+                    "options": "Sync age (seconds)"
+                  },
+                  "properties": [
+                    {
+                      "id": "unit",
+                      "value": "s"
+                    }
+                  ]
+                }
+              ]
+            },
+            "options": {
+              "cellHeight": "low",
+              "footer": {
+                "countRows": false,
+                "fields": "",
+                "reducer": [
+                  "sum"
+                ],
+                "show": false,
+                "enablePagination": true
+              },
+              "showHeader": true,
+              "sortBy": [
+                {
+                  "desc": true,
+                  "displayName": "Sync age (seconds)"
+                }
+              ]
+            }
+          },
+          {
+            "type": "timeseries",
+            "title": "Last group sync data volume by DRPC",
+            "description": "Bytes transferred by the most recent successful group sync per DRPC (ramen_last_sync_data_bytes).",
+            "datasource": {
+              "type": "prometheus",
+              "uid": "${datasource}"
+            },
+            "gridPos": {
+              "h": 8,
+              "w": 12,
+              "x": 0,
+              "y": 20
+            },
+            "id": 9,
+            "targets": [
+              {
+                "datasource": {
+                  "type": "prometheus",
+                  "uid": "${datasource}"
+                },
+                "editorMode": "code",
+                "expr": "ramen_last_sync_data_bytes{obj_name=~\"$drpc\"}",
+                "refId": "A",
+                "range": true,
+                "legendFormat": "\u007b\u007bobj_name\u007d\u007d (\u007b\u007bobj_namespace\u007d\u007d)"
+              }
+            ],
+            "options": {
+              "legend": {
+                "calcs": [
+                  "lastNotNull"
+                ],
+                "displayMode": "table",
+                "placement": "bottom",
+                "showLegend": true
+              },
+              "tooltip": {
+                "mode": "multi",
+                "sort": "desc"
+              }
+            },
+            "fieldConfig": {
+              "defaults": {
+                "color": {
+                  "mode": "palette-classic"
+                },
+                "custom": {
+                  "axisPlacement": "auto",
+                  "drawStyle": "line",
+                  "fillOpacity": 0,
+                  "lineInterpolation": "linear",
+                  "lineWidth": 1,
+                  "pointSize": 5,
+                  "showPoints": "never",
+                  "spanNulls": true
+                },
+                "unit": "bytes",
+                "thresholds": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    }
+                  ]
+                }
+              },
+              "overrides": []
+            }
+          },
+          {
+            "type": "table",
+            "title": "Last group sync duration by DRPC",
+            "description": "Duration of the most recent successful group sync per DRPC (ramen_last_sync_duration_seconds).",
+            "datasource": {
+              "type": "prometheus",
+              "uid": "${datasource}"
+            },
+            "gridPos": {
+              "h": 8,
+              "w": 12,
+              "x": 12,
+              "y": 20
+            },
+            "id": 10,
+            "targets": [
+              {
+                "datasource": {
+                  "type": "prometheus",
+                  "uid": "${datasource}"
+                },
+                "editorMode": "code",
+                "expr": "ramen_last_sync_duration_seconds{obj_name=~\"$drpc\"}",
+                "refId": "A",
+                "format": "table",
+                "instant": true,
+                "range": false
+              }
+            ],
+            "transformations": [
+              {
+                "id": "organize",
+                "options": {
+                  "excludeByName": {
+                    "Time": true,
+                    "__name__": true,
+                    "instance": true,
+                    "job": true,
+                    "endpoint": true
+                  },
+                  "indexByName": {
+                    "obj_name": 0,
+                    "obj_namespace": 1,
+                    "policyname": 2,
+                    "scheduling_interval": 3,
+                    "cluster": 4,
+                    "Value": 5
+                  },
+                  "renameByName": {
+                    "obj_name": "DRPC",
+                    "obj_namespace": "Namespace",
+                    "policyname": "DRPolicy",
+                    "scheduling_interval": "Scheduling interval",
+                    "cluster": "Cluster",
+                    "Value": "Duration (seconds)"
+                  }
+                }
+              }
+            ],
+            "fieldConfig": {
+              "defaults": {
+                "custom": {
+                  "align": "auto",
+                  "cellOptions": {
+                    "type": "auto"
+                  },
+                  "inspect": false
+                },
+                "mappings": [],
+                "thresholds": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    }
+                  ]
+                }
+              },
+              "overrides": [
+                {
+                  "matcher": {
+                    "id": "byName",
+                    "options": "Duration (seconds)"
+                  },
+                  "properties": [
+                    {
+                      "id": "unit",
+                      "value": "s"
+                    }
+                  ]
+                }
+              ]
+            },
+            "options": {
+              "cellHeight": "low",
+              "footer": {
+                "countRows": false,
+                "fields": "",
+                "reducer": [
+                  "sum"
+                ],
+                "show": false,
+                "enablePagination": true
+              },
+              "showHeader": true,
+              "sortBy": [
+                {
+                  "desc": true,
+                  "displayName": "Duration (seconds)"
+                }
+              ]
+            }
+          }
+        ],
+        "refresh": "1m",
+        "schemaVersion": 38,
+        "style": "dark",
+        "templating": {
+          "list": [
+            {
+              "current": {},
+              "hide": 0,
+              "includeAll": false,
+              "label": "Data source",
+              "multi": false,
+              "name": "datasource",
+              "options": [],
+              "query": "prometheus",
+              "refresh": 1,
+              "regex": "",
+              "skipUrlSync": false,
+              "type": "datasource"
+            },
+            {
+              "allValue": ".*",
+              "current": {
+                "selected": false,
+                "text": [
+                  "All"
+                ],
+                "value": [
+                  "$__all"
+                ]
+              },
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "definition": "label_values(ramen_rpo_compliant, obj_name)",
+              "hide": 0,
+              "includeAll": true,
+              "label": "DRPC",
+              "multi": true,
+              "name": "drpc",
+              "options": [],
+              "query": {
+                "query": "label_values(ramen_rpo_compliant, obj_name)",
+                "refId": "StandardVariableQuery"
+              },
+              "refresh": 1,
+              "regex": "",
+              "skipUrlSync": false,
+              "sort": 1,
+              "type": "query"
+            }
+          ]
+        },
+        "time": {
+          "from": "now-6h",
+          "to": "now"
+        },
+        "timepicker": {},
+        "timezone": "browser",
+        "version": 1,
+        "weekStart": "",
+        "annotations": {
+          "list": [
+            {
+              "builtIn": 1,
+              "datasource": {
+                "type": "grafana",
+                "uid": "-- Grafana --"
+              },
+              "enable": true,
+              "hide": true,
+              "iconColor": "rgba(0, 211, 255, 1)",
+              "name": "Annotations & Alerts",
+              "type": "dashboard"
+            }
+          ]
+        }
+      }

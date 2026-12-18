@@ -1,0 +1,121 @@
+---
+# Parasol DR protection: ordered VM recovery via a ramen Recipe.
+#
+# The regionaldr-with-virt chart (0.1.6+) renders the Recipe CRs in
+# drpc.recipes at sync-wave 9 (before the DRPC at wave 10) and wires
+# drpc.kubeObjectProtection.recipeRef into the DRPC it creates
+# (gitops-vm-protection in openshift-dr-ops).
+#
+# Recipe semantics (https://ramendr.github.io/ramen/docs/recipe/):
+#   * Workflows must be named "backup"/"restore"; ramen maps capture/recover
+#     onto them and runs them per the sequence, on the VRG schedule.
+#   * Volume selection stays on the DRPC pvcSelector (chart default excludes
+#     CDI-priming PVCs labelled velero.io/exclude-from-backup); the recipe
+#     defines no volumes section, so pvcSelector keeps precedence.
+#   * The resource groups mirror the built-in vm-recipe exclusions: PVCs are
+#     handled by ramen volume protection, pods/replicasets are ephemeral, and
+#     VirtualMachineInstances are excluded because the chart labels propagate
+#     to the VM template (VMIs inherit them) while the restored VirtualMachine
+#     must create its own VMI on the target cluster.
+#
+# Restore order (failover and relocate):
+#   1. mssql-resources  — SQL Server VM + its Service come back first.
+#   2. check-mssql-vm   — check hook gates progress until the SQL Server
+#                         VirtualMachineInstance reports status.phase=Running
+#                         (up to 30 minutes; boot + volume promotion).
+#   3. app-resources    — Parasol app VM + its Service are only restored
+#                         once the database VM is alive, so the app boots
+#                         against a working SQL endpoint.
+#
+# Backup order is the reverse (app tier captured before the database) so the
+# last-captured tier is the database and its captured state is the freshest.
+#
+# Group membership is driven by the parasol.io/dr-group labels the
+# edge-gitops-vms chart applies to each VM and its Service
+# (variants/parasol/values-egv-dr.yaml):
+#   parasol.io/dr-group: mssql -> windows2k22-mssql-001 (SQL Server 2022)
+#   parasol.io/dr-group: app   -> rhel9-parasol-001     (Quarkus quadlet app)
+
+drpc:
+  kubeObjectProtection:
+    # Align kube-object capture with the 2m DRPolicy scheduling interval.
+    captureInterval: 2m0s
+    recipeRef:
+      # Empty namespace defaults to drpc.namespace (openshift-dr-ops).
+      name: parasol-recipe
+
+  recipes:
+    - name: parasol-recipe
+      spec:
+        appType: parasol
+
+        groups:
+          - name: mssql-resources
+            backupRef: mssql-resources
+            type: resource
+            includeClusterResources: true
+            excludedResourceTypes:
+              - events
+              - event.events.k8s.io
+              - persistentvolumes
+              - replicaset
+              - persistentvolumeclaims
+              - pods
+              # Runtime object: the edge-gitops-vms labels propagate to the VM
+              # template, so the VirtualMachineInstance inherits them; the
+              # restored VirtualMachine must create its own VMI on the target.
+              - virtualmachineinstances
+            includedNamespaces:
+              - gitops-vms
+            labelSelector:
+              matchLabels:
+                parasol.io/dr-group: mssql
+
+          - name: app-resources
+            backupRef: app-resources
+            type: resource
+            includeClusterResources: true
+            excludedResourceTypes:
+              - events
+              - event.events.k8s.io
+              - persistentvolumes
+              - replicaset
+              - persistentvolumeclaims
+              - pods
+              # Runtime object: the edge-gitops-vms labels propagate to the VM
+              # template, so the VirtualMachineInstance inherits them; the
+              # restored VirtualMachine must create its own VMI on the target.
+              - virtualmachineinstances
+            includedNamespaces:
+              - gitops-vms
+            labelSelector:
+              matchLabels:
+                parasol.io/dr-group: app
+
+        hooks:
+          # Fail the restore if the SQL Server VM is not Running within the
+          # timeout, so the app tier never boots against a dead database.
+          - name: check-mssql-vm
+            type: check
+            selectResource: virtualmachineinstance
+            nameSelector: windows2k22-mssql-.*
+            namespace: gitops-vms
+            onError: fail
+            timeout: 1800
+            chks:
+              - name: vm-running
+                condition: '{$.status.phase} == {Running}'
+
+        workflows:
+          - name: backup
+            failOn: any-error
+            sequence:
+              - group: app-resources
+              - group: mssql-resources
+
+          - name: restore
+            failOn: any-error
+            sequence:
+              - group: mssql-resources
+              - hook: check-mssql-vm/vm-running
+              - group: app-resources

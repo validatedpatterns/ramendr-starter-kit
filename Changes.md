@@ -1,5 +1,39 @@
 # Change history for significant pattern releases
 
+v1.3 - December 2026
+
+* Add the `parasol` variant: the techdemo shape (AAP + config-as-code,
+  Regional-DR with Virtualization) protecting the Parasol Insurance demo
+  (SQL Server 2022 on a Windows Server VM, Quarkus app on a RHEL VM via
+  `rhvp.parasol_mssql_demo`) instead of Boutique.
+  * DR protection runs through a ramen Recipe (`parasol-recipe`): the SQL
+    Server VM and the application VMs are captured/recovered as separate
+    groups, and a check hook gates the restore so the application VMs only
+    come up after the SQL Server VirtualMachineInstance reports
+    `status.phase=Running`.
+  * The Recipe and the DRPC `kubeObjectProtection.recipeRef` are rendered by
+    `regionaldr-with-virt` 0.1.6+ (recipe support released upstream as
+    validatedpatterns/regionaldr-with-virt-chart#26).
+  * AAP is driven by the new
+    `validatedpatterns-demos/ramendr-parasol-config-as-code` repository
+    (project, WinRM/SSH/kubeconfig credentials from Vault, job templates
+    for the collection's site and claim-generation playbooks).
+  * Hub observability carries the reusable Regional-DR RPO-compliance
+    bundle (`overrides/values-rdr-rpo.yaml`, ported from the
+    `drpc_metrics_feature` branch): ramen DRPC gauges, `ramen_rpo_compliant`
+    recording rule, the "Regional DR - RPO Compliance (per DRPC)" Grafana
+    dashboard, and its console application launcher link (via the
+    `console-links` branch of the `mhjacks/openshift-observability-chart`
+    fork until chart 0.2.0 is published).
+  * Spokes install the `recipe` operator (Recipe CRD/controller) in
+    `openshift-storage`.
+  * New secrets in `values-secret.yaml.template`: `privatevm-credentials`
+    (Windows golden image registry pull), `parasol-win-admin` (WinRM login),
+    and `parasol-mssql-sa` (SQL Server sa password).
+  * `tests/ci/test_parasol.py` covers the AAP and recipe-operator
+    subscriptions, the ordered-restore Recipe/DRPC wiring, VM
+    `parasol.io/dr-group` labels, and the RPO observability bundle.
+
 v1.3 - October 2026
 
 * Add `openshift-observability` application to hub to enable built-in metrics reporting for the ODF variant.
